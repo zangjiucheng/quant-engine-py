@@ -501,6 +501,16 @@ NB_MODULE(_core, m) {
                 if (!lb) {
                     throw nb::value_error(lb.error().message.c_str());
                 }
+                // PER-337: qe_run slices each series to `date_range` as it
+                // loads it. Without this a config with a date_range ran on
+                // the full series here and disagreed with qe_run silently.
+                if (bv.date_range) {
+                    if (auto s = qe::io::slice_to_date_range(
+                            lb.value().bars, bv.date_range->start, bv.date_range->end);
+                        !s) {
+                        throw nb::value_error(s.error().message.c_str());
+                    }
+                }
                 mb.add_symbol(sym.empty() ? ("sym" + std::to_string(i)) : sym,
                               std::move(lb.value().bars));
             }
