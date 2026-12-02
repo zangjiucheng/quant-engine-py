@@ -17,17 +17,17 @@ counts Python frames entered during a run — not a roadmap item.
 pip install quant-engine-py
 ```
 
-**One wheel is published: 0.5.3, CPython 3.12, macOS 13+ on Apple
-Silicon** (`cp312-cp312-macosx_13_0_arm64`). Any other Python or OS gets
+**The current wheel is 0.6.0, CPython 3.12, macOS 14+ on Apple
+Silicon** (`cp312-cp312-macosx_14_0_arm64`). Any other Python or OS gets
 no matching distribution from `pip`. There is no Linux wheel, no Intel
 wheel and no source distribution: the engine is a private repository,
 so it ships compiled or not at all. That is the honest answer rather
 than a build that fails halfway.
 
-**0.6.0 is built and verified, not published.** Its wheel is
-`cp312-cp312-macosx_14_0_arm64`. The floor moved to macOS 14 because
-engine 0.6.0 uses a libc++ function Apple ships from 13.3, and a wheel
-tag cannot say 13.3. Building from a checkout needs Python 3.10+.
+The floor moved from macOS 13 (0.5.3, `cp312-cp312-macosx_13_0_arm64`)
+to 14 because engine 0.6.0 uses a libc++ function Apple ships from 13.3,
+and a wheel tag cannot say 13.3. Building from a checkout needs Python
+3.10+.
 
 Before a release, `tools/verify-wheel.sh` installs the built wheel into
 an empty venv, checks its embedded engine version and commit, and runs
