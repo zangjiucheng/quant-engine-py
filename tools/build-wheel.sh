@@ -51,9 +51,17 @@ SUB="$HERE/extern/quant-engine"
 [[ -f "$SUB/CMakeLists.txt" ]] \
     || fail "the engine submodule is registered but empty: git submodule update --init --recursive"
 
-# The floor, and the single place it is written. The engine's own
-# `dist` preset uses the same number; they must not drift.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+# The floor, and the single place it is written.
+#
+# 14.0, not the engine triplet's 13.0. Engine v0.6.0 calls
+# floating-point `std::to_chars` (allocation_execution.cpp), which
+# Apple's libc++ makes available from macOS 13.3, so a 13.0 build
+# fails to compile. 13.3 is not a floor a wheel can state: pip tags
+# macOS 11+ as `major_0`, so the file would say macosx_13_0 and abort
+# at dyld on 13.0-13.2. vcpkg's ports stay at the triplet's 13.0,
+# which is safe: older objects in a newer-floor binary are fine, the
+# reverse is what the SDK check below rejects.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 
 TRIPLETS="$SUB/cmake/triplets"
 TRIPLET_ARGS=()

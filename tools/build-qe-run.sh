@@ -17,5 +17,7 @@ cmake -S extern/quant-engine -B "$BUILD" \
       -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
       -DQE_BUILD_TESTS=OFF -DQE_BUILD_BENCHMARKS=OFF -DQE_BUILD_DASHBOARD=OFF \
       -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON >/dev/null
-cmake --build "$BUILD" --target qe_run -j >/dev/null
+# A bare `-j` is UNBOUNDED under the Makefile generator: on a machine
+# already running other builds it forks every TU at once.
+cmake --build "$BUILD" --target qe_run -j "${CMAKE_BUILD_PARALLEL_LEVEL:-$(sysctl -n hw.ncpu)}" >/dev/null
 echo "$(pwd)/$BUILD/bin/qe_run"
