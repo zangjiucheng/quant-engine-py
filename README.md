@@ -57,6 +57,26 @@ engine and read as though it spoke for another does not crash — it
 returns subtly different numbers. Built from a source tree, the module
 compares the submodule's commit at import and **raises** on a mismatch.
 
+## Research runs
+
+`qe.research` drives the engine's CLIs for the two runs the bindings do
+not cover yet, and returns what they wrote with its provenance:
+
+```python
+from qe import research
+
+m  = research.export_feature_matrix("factors.qe", "out/train")  # qe_factor --export-matrix
+m.feature_order, m.X, m.y                    # the engine's columns, read back bit-exact
+wf = research.run_walk_forward("wf.qe", "out/wf.json")           # qe_run, walk_forward(...)
+wf.split, wf.windows
+wf.provenance.engine, wf.provenance.config, wf.provenance.series, wf.provenance.artifacts
+```
+
+Python computes no feature and no split. The CLI must be the engine
+these bindings were compiled from: a different version is refused before
+the run, a different commit after it, unless you pass
+`allow_engine_mismatch=True`.
+
 ## Documentation
 
 Everything else — the `.qe` language, factor research, walk-forward

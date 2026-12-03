@@ -1,5 +1,6 @@
 #!/bin/bash
 # PER-242 — build `qe_run` FROM THE PINNED SUBMODULE, for parity.
+# Also `qe_factor`, which tests/test_research.py drives.
 #
 # Not from the developer's own quant-engine checkout: that is on `main`
 # and the submodule is on a tag, so comparing against it would compare
@@ -19,5 +20,5 @@ cmake -S extern/quant-engine -B "$BUILD" \
       -DVCPKG_MANIFEST_NO_DEFAULT_FEATURES=ON >/dev/null
 # A bare `-j` is UNBOUNDED under the Makefile generator: on a machine
 # already running other builds it forks every TU at once.
-cmake --build "$BUILD" --target qe_run -j "${CMAKE_BUILD_PARALLEL_LEVEL:-$(sysctl -n hw.ncpu)}" >/dev/null
+cmake --build "$BUILD" --target qe_run qe_factor -j "${CMAKE_BUILD_PARALLEL_LEVEL:-$(sysctl -n hw.ncpu)}" >/dev/null
 echo "$(pwd)/$BUILD/bin/qe_run"
