@@ -238,13 +238,28 @@ NB_MODULE(_core, m) {
         .def(
             "align_intersection",
             [](qe::data::MultiBarSeries& s) {
-                auto r = s.align_intersection();
-                if (!r) {
+                // Measured on a copy, so a refusal leaves the caller's
+                // series untruncated. The real alignment then runs in
+                // place, keeping the engine's own buffer semantics for
+                // the bars Python already holds.
+                qe::data::AlignmentReport report{};
+                if (auto r = qe::data::MultiBarSeries{s}.align_intersection(&report); !r) {
+                    throw nb::value_error(r.error().message.c_str());
+                }
+                if (auto ok =
+                        qe::io::check_alignment(report, "qe.MultiBarSeries.align_intersection");
+                    !ok) {
+                    throw nb::value_error(ok.error().message.c_str());
+                }
+                if (auto r = s.align_intersection(); !r) {
                     throw nb::value_error(r.error().message.c_str());
                 }
             },
             "Reduce every symbol to the common timestamp grid. Raises rather than "
-            "returning a partial alignment.")
+            "returning a partial alignment, and leaves the series unchanged when it does.\n\n"
+            "Applies the engine's alignment policy, the same one qe_run applies: any "
+            "lost history is warned about, and a grid that keeps less than half of the "
+            "longest member's bars raises ValueError naming the member that cut it.")
         .def_static(
             "from_series",
             [](const std::vector<std::string>&      symbols,
@@ -514,14 +529,22 @@ NB_MODULE(_core, m) {
                 mb.add_symbol(sym.empty() ? ("sym" + std::to_string(i)) : sym,
                               std::move(lb.value().bars));
             }
-            if (auto a = mb.align_intersection(); !a) {
+            qe::data::AlignmentReport report{};
+            if (auto a = mb.align_intersection(&report); !a) {
                 throw nb::value_error(a.error().message.c_str());
+            }
+            if (auto ok = qe::io::check_alignment(report, "qe.load_bars"); !ok) {
+                throw nb::value_error(ok.error().message.c_str());
             }
             return mb;
         },
         nb::arg("config"),
         "Resolve the config's `data` specs to an aligned MultiBarSeries. "
-        "Shares one provider across symbols, the way the CLI does.");
+        "Shares one provider across symbols, the way the CLI does.\n\n"
+        "Applies the engine's alignment policy, as qe_run does: any lost history is "
+        "warned about, and if the symbols' common grid keeps less than half of the "
+        "longest member's bars, raises ValueError naming the member that cut it "
+        "rather than running on a fraction of the requested window.");
 
     nb::class_<qe::analytics::Summary>(m, "Summary")
         .def_ro("total_return", &qe::analytics::Summary::total_return)

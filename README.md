@@ -47,6 +47,14 @@ res  = qe.run_backtest(cfg, bars)  # .combined_equity, .per_strategy
 qe.engine_version                  # the engine this was compiled against
 ```
 
+`load_bars` and `MultiBarSeries.align_intersection()` cut every symbol
+to the days all of them trade, and apply the engine's alignment policy
+the way `qe_run` does. Any lost history logs a warning. If the common
+grid keeps less than half of the longest symbol's bars, they raise
+`ValueError` naming that symbol, and `align_intersection()` leaves the
+series unchanged. To run on the shorter window on purpose, narrow the
+config's `date_range` or drop the symbol.
+
 Also bound: `ic_analysis`, `rolling_ic_analysis`, `long_short_backtest`,
 and the metrics (`sharpe`, `sortino`, `cagr`, `max_drawdown`,
 `total_return`, `kahan_sum`). Bar columns come back as **read-only
