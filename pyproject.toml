@@ -9,7 +9,7 @@ name = "quant-engine-py"
 # has to be looked up. A fix to the bindings alone, between engine
 # releases, goes out as 0.5.3.post1 -- which is what PyPI's post
 # releases are for.
-version = "0.6.0"
+version = "0.6.1"
 description = "nanobind bindings for quant-engine"
 requires-python = ">=3.10"
 # numpy is a RUNTIME dependency, not just a test one: every bar column
