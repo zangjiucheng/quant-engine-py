@@ -533,7 +533,9 @@ NB_MODULE(_core, m) {
             if (auto a = mb.align_intersection(&report); !a) {
                 throw nb::value_error(a.error().message.c_str());
             }
-            if (auto ok = qe::io::check_alignment(report, "qe.load_bars", {}); !ok) {
+            if (auto ok = qe::io::check_alignment(
+                    report, "qe.load_bars", bv.strategy.predict_position_symbols());
+                !ok) {
                 throw nb::value_error(ok.error().message.c_str());
             }
             return mb;

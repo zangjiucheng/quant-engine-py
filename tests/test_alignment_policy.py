@@ -81,10 +81,12 @@ class AlignIntersection(unittest.TestCase):
         self.assertEqual(len(mb.bars[1]), 20)
 
 
-def write_csv(path, n, start):
+def write_csv(path, n, start, missing=()):
     day0 = datetime.date(2020, 1, 1)
     lines = ["Date,Open,High,Low,Close,Adj Close,Volume"]
     for i in range(start, start + n):
+        if i in missing:
+            continue
         d = day0 + datetime.timedelta(days=i)
         p = 100.0 + (i % 7)
         lines.append(f"{d.isoformat()},{p:.2f},{p + 0.5:.2f},{p - 0.5:.2f},{p:.2f},{p:.2f},1000000")
@@ -106,6 +108,46 @@ def write_config(directory, short_tail):
   data = [file("{d / 'AAA.csv'}"), file("{d / 'BBB.csv'}")],
   strategy = portfolio(
     strategies = [{leg.format(sym='AAA')}, {leg.format(sym='BBB')}],
+    weights = [0.5, 0.5],
+  ),
+  execution = execution(capital = 100_000),
+  output = output(results = "{d / 'results.json'}"),
+)
+""")
+    return cfg
+
+
+MODEL = REPO / "extern" / "quant-engine" / "tests" / "fixtures" / "vlstm_model.json"
+
+
+def write_scored_config(directory, scored):
+    """`a` and `b` over LONG sessions, `b` missing one; the leg on `scored` reads a model.
+
+    Aligning drops one bar of `a` and none of `b`: 1/60 lost, far under the
+    fraction threshold, so only the engine's predict_position rule can refuse.
+    The fixture model knows tickers a, b and c, hence the lowercase names.
+    """
+    d = pathlib.Path(directory)
+    write_csv(d / "a.csv", LONG, 0)
+    write_csv(d / "b.csv", LONG, 0, missing=(20,))
+    position = (
+        f'predict_position(model = "{MODEL}", features = [close, high, low], '
+        f'feature_names = ["f0", "f1", "f2"])'
+    )
+
+    def leg(sym):
+        entry = f"{position} > -2" if sym == scored else "close > sma(close, 3)"
+        return f"""signal(
+        entry  = {entry},
+        exit   = close < sma(close, 3),
+        symbol = "{sym}",
+      )"""
+
+    cfg = d / f"scored_{scored}.qe"
+    cfg.write_text(f"""backtest(
+  data = [file("{d / 'a.csv'}"), file("{d / 'b.csv'}")],
+  strategy = portfolio(
+    strategies = [{leg('a')}, {leg('b')}],
     weights = [0.5, 0.5],
   ),
   execution = execution(capital = 100_000),
@@ -144,9 +186,9 @@ class QeRunAgrees(unittest.TestCase):
                 raise AssertionError(msg)
             raise unittest.SkipTest(msg)
 
-    def run_both(self, short_tail):
+    def run_both(self, short_tail=None, scored=None):
         with tempfile.TemporaryDirectory(prefix="qe-align-") as d:
-            cfg = write_config(d, short_tail)
+            cfg = write_config(d, short_tail) if scored is None else write_scored_config(d, scored)
             cli = subprocess.run(
                 [str(QE_RUN), str(cfg), "--output", str(pathlib.Path(d) / "out.json")],
                 capture_output=True,
@@ -169,6 +211,20 @@ class QeRunAgrees(unittest.TestCase):
 
     def test_both_accept_a_loss_under_half(self):
         cli, bound = self.run_both(45)
+        self.assertEqual(cli.returncode, 0, cli.stderr[-2000:])
+        self.assertIsNone(bound)
+
+    def test_both_refuse_a_dropped_bar_on_a_predict_position_leg(self):
+        cli, bound = self.run_both(scored="a")
+        self.assertNotEqual(cli.returncode, 0)
+        self.assertIsNotNone(bound, "qe_run refused this predict_position leg and load_bars accepted it")
+        self.assertIn("predict_position scores 'a'", bound)
+        self.assertIn("dropped 1 of its 60 bar(s)", bound)
+        tail = bound.split(": ", 1)[1]
+        self.assertIn(tail, cli.stderr + cli.stdout)
+
+    def test_both_accept_a_predict_position_leg_that_loses_no_bar(self):
+        cli, bound = self.run_both(scored="b")
         self.assertEqual(cli.returncode, 0, cli.stderr[-2000:])
         self.assertIsNone(bound)
 
