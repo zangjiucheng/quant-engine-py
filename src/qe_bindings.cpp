@@ -247,7 +247,7 @@ NB_MODULE(_core, m) {
                     throw nb::value_error(r.error().message.c_str());
                 }
                 if (auto ok =
-                        qe::io::check_alignment(report, "qe.MultiBarSeries.align_intersection");
+                        qe::io::check_alignment(report, "qe.MultiBarSeries.align_intersection", {});
                     !ok) {
                     throw nb::value_error(ok.error().message.c_str());
                 }
@@ -533,7 +533,7 @@ NB_MODULE(_core, m) {
             if (auto a = mb.align_intersection(&report); !a) {
                 throw nb::value_error(a.error().message.c_str());
             }
-            if (auto ok = qe::io::check_alignment(report, "qe.load_bars"); !ok) {
+            if (auto ok = qe::io::check_alignment(report, "qe.load_bars", {}); !ok) {
                 throw nb::value_error(ok.error().message.c_str());
             }
             return mb;
