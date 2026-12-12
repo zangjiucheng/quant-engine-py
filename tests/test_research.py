@@ -13,23 +13,30 @@ The CLIs come from `$QE_BIN_DIR`, default `build/qe_run/bin`, which
 """
 
 import contextlib
+import datetime
 import hashlib
 import os
 import pathlib
 import shutil
+import sys
 import tempfile
 import unittest
+import zoneinfo
 from unittest import mock
 
 import qe
 import qe.research as research
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-FIXTURES = REPO / "extern" / "quant-engine" / "tests" / "fixtures"
+ENGINE = REPO / "extern" / "quant-engine"
+FIXTURES = ENGINE / "tests" / "fixtures"
 BIN_DIR = pathlib.Path(os.environ.get("QE_BIN_DIR", REPO / "build" / "qe_run" / "bin"))
 WF_CONFIG = "tests/fixtures/qe_run_walk_forward_baseline.qe"
 WF_CONFIGURED_OUTPUT = "out/qe_run_walk_forward_baseline.json"
 FACTOR_CONFIG = "tests/fixtures/qe_factor_smoke.qe"
+# Real XNYS sessions 2025-09-15..2025-12-31, so the calendar places every bar.
+SESSIONS_CONFIG = "tests/fixtures/qe_factor_export_v3.qe"
+CALENDAR = "data/calendars/nyse_sessions_v1.json"
 DAY_NS = 86_400 * 10**9
 
 HAVE_CLIS = (BIN_DIR / "qe_run").is_file() and (BIN_DIR / "qe_factor").is_file()
@@ -47,8 +54,10 @@ def workdir():
         root = pathlib.Path(d)
         (root / "tests" / "fixtures").mkdir(parents=True)
         shutil.copytree(FIXTURES / "csv", root / "tests" / "fixtures" / "csv")
-        for name in (WF_CONFIG, FACTOR_CONFIG, "tests/fixtures/qe_run_smoke.qe"):
+        for name in (WF_CONFIG, FACTOR_CONFIG, SESSIONS_CONFIG, "tests/fixtures/qe_run_smoke.qe"):
             shutil.copy(FIXTURES / pathlib.Path(name).name, root / name)
+        (root / CALENDAR).parent.mkdir(parents=True)
+        shutil.copy(ENGINE / CALENDAR, root / CALENDAR)
         yield root
 
 
@@ -64,10 +73,40 @@ def walk_forward(root, **kw):
     )
 
 
-def export(root, **kw):
-    return research.export_feature_matrix(
-        FACTOR_CONFIG, "out/matrix/train", cwd=root, bin_dir=BIN_DIR, **kw
+def export(root, config=FACTOR_CONFIG, **kw):
+    kw.setdefault("bin_dir", BIN_DIR)
+    return research.export_feature_matrix(config, "out/matrix/train", cwd=root, **kw)
+
+
+def tampered_qe_factor(root, edit):
+    """A bin dir whose qe_factor is the real one, then `edit` run on the spec.
+
+    `edit` is Python source acting on the parsed spec, bound to `spec`.
+    """
+    bin_dir = root / "tampered-bin"
+    bin_dir.mkdir()
+    script = bin_dir / "qe_factor"
+    script.write_text(
+        f"""#!{sys.executable} -I
+import json, subprocess, sys
+done = subprocess.run([{str(BIN_DIR / "qe_factor")!r}, *sys.argv[1:]])
+if "--export-matrix" in sys.argv:
+    path = sys.argv[sys.argv.index("--export-matrix") + 1] + ".spec.json"
+    with open(path) as f:
+        spec = json.load(f)
+    {edit}
+    with open(path, "w") as f:
+        json.dump(spec, f)
+sys.exit(done.returncode)
+"""
     )
+    script.chmod(0o755)
+    return bin_dir
+
+
+def et_clock(ns):
+    t = datetime.datetime.fromtimestamp(ns / 1e9, zoneinfo.ZoneInfo("America/New_York"))
+    return t.date(), t.strftime("%H:%M")
 
 
 @unittest.skipUnless(HAVE_CLIS, SKIP_REASON)
@@ -240,6 +279,62 @@ class FeatureExport(unittest.TestCase):
         self.assertEqual(
             locators, [f"tests/fixtures/csv/factor_{s}.csv" for s in ("AAA", "BBB", "CCC", "DDD")]
         )
+
+    def test_the_identity_and_time_columns_come_through(self):
+        with workdir() as root:
+            m = export(root, SESSIONS_CONFIG)
+        self.assertIsNone(m.times_unmeasured_reason)
+        self.assertEqual(
+            set(m.security_id), {f"file:export_v3_{s}" for s in ("AAA", "BBB", "CCC", "DDD")}
+        )
+        for s, sid in zip(m.symbol, m.security_id):
+            self.assertEqual(sid, f"file:export_v3_{s}")
+        for a in (m.available_at_ns, m.label_t0_ns, m.label_t1_ns):
+            self.assertEqual(a.dtype, "int64")
+            self.assertFalse(a.flags.writeable)
+        # Close-to-close: the label starts at the close the features were known at.
+        self.assertTrue((m.label_t0_ns == m.available_at_ns).all())
+        closes = set()
+        for i in range(len(m.y)):
+            bar_date = datetime.datetime.fromtimestamp(m.ts_ns[i] / 1e9, datetime.UTC).date()
+            day, clock = et_clock(int(m.available_at_ns[i]))
+            self.assertEqual(day, bar_date)
+            closes.add((day.isoformat(), clock))
+        self.assertIn(("2025-11-28", "13:00"), closes)  # a half day
+        self.assertIn(("2025-11-26", "16:00"), closes)
+        # The label ends at the close `horizon` bars later, in the same symbol.
+        at = {(s, int(b)): int(t) for s, b, t in zip(m.symbol, m.bar_index, m.available_at_ns)}
+        checked = 0
+        for s, b, t1 in zip(m.symbol, m.bar_index, m.label_t1_ns):
+            later = at.get((s, int(b) + m.horizon))
+            if later is not None:
+                self.assertEqual(int(t1), later)
+                checked += 1
+        self.assertGreater(checked, 100)
+
+    def test_unplaceable_bars_leave_the_time_columns_missing_not_zero(self):
+        # The smoke fixture is 60 calendar days from the 2020-01-01 holiday.
+        with workdir() as root:
+            m = export(root, allow_engine_mismatch=True)
+        self.assertIsNone(m.available_at_ns)
+        self.assertIsNone(m.label_t0_ns)
+        self.assertIsNone(m.label_t1_ns)
+        self.assertIn("2020-01-01", m.times_unmeasured_reason)
+        self.assertEqual(m.security_id[0], f"file:factor_{m.symbol[0]}")
+
+    def test_empty_time_cells_under_a_measured_spec_are_refused(self):
+        with workdir() as root:
+            bin_dir = tampered_qe_factor(root, 'spec["available_at"]["unmeasured_reason"] = None')
+            with self.assertRaises(research.ProvenanceError):
+                export(root, bin_dir=bin_dir, allow_engine_mismatch=True)
+
+    def test_a_spec_version_it_does_not_read_is_refused(self):
+        # 2 is what qe_factor up to engine v0.6.1 wrote: no identity or time columns.
+        for version in (2, 4, None):
+            with self.subTest(version=version), workdir() as root:
+                bin_dir = tampered_qe_factor(root, f'spec["schema_version"] = {version!r}')
+                with self.assertRaisesRegex(research.ProvenanceError, "schema_version"):
+                    export(root, bin_dir=bin_dir, allow_engine_mismatch=True)
 
 
 if __name__ == "__main__":

@@ -75,10 +75,22 @@ from qe import research
 
 m  = research.export_feature_matrix("factors.qe", "out/train")  # qe_factor --export-matrix
 m.feature_order, m.X, m.y                    # the engine's columns, read back bit-exact
+m.security_id, m.available_at_ns, m.label_t0_ns, m.label_t1_ns
 wf = research.run_walk_forward("wf.qe", "out/wf.json")           # qe_run, walk_forward(...)
 wf.split, wf.windows
 wf.provenance.engine, wf.provenance.config, wf.provenance.series, wf.provenance.artifacts
 ```
+
+The matrix is the engine's spec `schema_version` 3. A spec of any other
+version is refused with `ProvenanceError`. Each row carries the
+engine's `ts_ns`, `bar_index`, `symbol` and `security_id`
+(`file:<stem>` or `yahoo:<TICKER>`, not a verified security). It also
+carries `available_at_ns`, `label_t0_ns` and `label_t1_ns` in UTC
+nanoseconds: the session close the features were known at, and the
+label's interval `(t0, t1]`. When the engine's calendar cannot place
+every bar, it leaves those three empty for the whole export. They then
+come back as `None`, never as 0, and `m.times_unmeasured_reason` says
+why.
 
 Python computes no feature and no split. The CLI must be the engine
 these bindings were compiled from: a different version is refused before

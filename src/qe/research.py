@@ -74,6 +74,12 @@ __all__ = [
 
 PathLike = str | os.PathLike[str]
 
+# The `qe_factor --export-matrix` spec this module reads: `schema_version`
+# 3 (engine T113.1) and the columns before the features.
+_MATRIX_SCHEMA_VERSION = 3
+_MATRIX_TIMES = ("available_at_ns", "label_t0_ns", "label_t1_ns")
+_MATRIX_LEADING = ("ts_ns", "bar_index", "symbol", "security_id", *_MATRIX_TIMES)
+
 
 class EngineMismatchError(RuntimeError):
     """The CLI is not, or cannot be shown to be, the bindings' engine."""
@@ -177,10 +183,21 @@ class Provenance:
 class FeatureMatrix:
     """The training matrix `qe_factor --export-matrix` wrote.
 
-    Row `i` is `(ts_ns[i], bar_index[i], symbol[i], X[i], y[i])`. The
-    columns of `X` are `feature_order`, the order of `spec["features"]`.
-    `y` is the forward return over `horizon` bars. The arrays are
-    read-only.
+    Row `i` is `(ts_ns[i], bar_index[i], symbol[i], security_id[i],
+    available_at_ns[i], label_t0_ns[i], label_t1_ns[i], X[i], y[i])`, the
+    columns of spec `schema_version` 3. The columns of `X` are
+    `feature_order`, the order of `spec["features"]`. `y` is the forward
+    return over `(label_t0_ns, label_t1_ns]`, `horizon` bars. The arrays
+    are read-only.
+
+    `security_id` is `yahoo:<TICKER>` or `file:<stem>`, not a verified
+    security (`spec["identity"]["verified"]` is false).
+
+    `available_at_ns`, `label_t0_ns` and `label_t1_ns` are int64 arrays
+    of UTC nanoseconds, or all three are None: the engine leaves them
+    empty for the whole export when its calendar cannot place every bar,
+    and `times_unmeasured_reason` then says why. They are never filled
+    in by Python.
     """
 
     feature_order: tuple[str, ...]
@@ -189,6 +206,11 @@ class FeatureMatrix:
     ts_ns: np.ndarray
     bar_index: np.ndarray
     symbol: np.ndarray
+    security_id: np.ndarray
+    available_at_ns: np.ndarray | None
+    label_t0_ns: np.ndarray | None
+    label_t1_ns: np.ndarray | None
+    times_unmeasured_reason: str | None
     X: np.ndarray
     y: np.ndarray
     spec: Mapping[str, Any]
@@ -262,23 +284,27 @@ def export_feature_matrix(
     # travels with the matrix, so it is the one read.
     provenance = run.finish(spec.get("provenance"), outputs)
 
+    version = spec.get("schema_version")
+    if version != _MATRIX_SCHEMA_VERSION:
+        raise ProvenanceError(
+            f"{outputs['spec']}: schema_version {version!r}; these bindings read "
+            f"{_MATRIX_SCHEMA_VERSION}. Run the qe_factor of engine {qe.engine_version}."
+        )
     feature_order = tuple(f["name"] for f in spec["features"])
     columns = tuple(spec["columns"])
-    if columns != ("ts_ns", "bar_index", "symbol", *feature_order, "y"):
+    if columns != (*_MATRIX_LEADING, *feature_order, "y"):
         raise ProvenanceError(
-            f"{outputs['spec']}: columns {list(columns)} are not ts_ns, bar_index, symbol, "
+            f"{outputs['spec']}: columns {list(columns)} are not {', '.join(_MATRIX_LEADING)}, "
             f"the features {list(feature_order)} and y"
         )
-    ts_ns, bar_index, symbol, X, y = _read_matrix(outputs["csv"], columns, int(spec["rows"]))
+    reason = spec["available_at"]["unmeasured_reason"]
+    m = _read_matrix(outputs["csv"], columns, int(spec["rows"]), times_measured=reason is None)
     return FeatureMatrix(
         feature_order=feature_order,
         lookbacks=tuple(int(f["lookback"]) for f in spec["features"]),
         horizon=int(spec["horizon"]),
-        ts_ns=ts_ns,
-        bar_index=bar_index,
-        symbol=symbol,
-        X=X,
-        y=y,
+        times_unmeasured_reason=reason,
+        **m,
         spec=spec,
         report=report,
         provenance=provenance,
@@ -482,13 +508,20 @@ def _series(s: Mapping[str, Any]) -> Series:
 
 
 def _read_matrix(
-    path: pathlib.Path, columns: tuple[str, ...], n_rows: int
-) -> tuple[np.ndarray, ...]:
-    n_features = len(columns) - 4
+    path: pathlib.Path, columns: tuple[str, ...], n_rows: int, *, times_measured: bool
+) -> dict[str, np.ndarray | None]:
+    """The matrix's columns by FeatureMatrix field.
+
+    The time columns are None when the spec says they were not measured,
+    and every cell must then be empty; otherwise no cell may be.
+    """
+    lead = len(_MATRIX_LEADING)
     ts_ns = np.empty(n_rows, dtype=np.int64)
     bar_index = np.empty(n_rows, dtype=np.int64)
     symbol = np.empty(n_rows, dtype=object)
-    X = np.empty((n_rows, n_features), dtype=np.float64)
+    security_id = np.empty(n_rows, dtype=object)
+    times = np.empty((n_rows, len(_MATRIX_TIMES)), dtype=object)
+    X = np.empty((n_rows, len(columns) - lead - 1), dtype=np.float64)
     y = np.empty(n_rows, dtype=np.float64)
     with path.open(newline="") as f:
         reader = csv.reader(f)
@@ -501,14 +534,37 @@ def _read_matrix(
             ts_ns[i] = int(row[0])
             bar_index[i] = int(float(row[1]))
             symbol[i] = row[2]
+            security_id[i] = row[3]
+            times[i] = row[4:lead]
             # float() parses %.17g back to the same double, bit for bit.
-            X[i] = [float(v) for v in row[3:-1]]
+            X[i] = [float(v) for v in row[lead:-1]]
             y[i] = float(row[-1])
     if i + 1 != n_rows:
         raise ProvenanceError(f"{path}: {i + 1} rows, the spec says {n_rows}")
-    for a in (ts_ns, bar_index, symbol, X, y):
-        a.flags.writeable = False
-    return ts_ns, bar_index, symbol, X, y
+    out: dict[str, np.ndarray | None] = {
+        "ts_ns": ts_ns,
+        "bar_index": bar_index,
+        "symbol": symbol,
+        "security_id": security_id,
+        "X": X,
+        "y": y,
+    }
+    for k, name in enumerate(_MATRIX_TIMES):
+        cells = times[:, k]
+        n_wrong = int((cells == "").sum()) if times_measured else int((cells != "").sum())
+        if n_wrong:
+            state = "empty" if times_measured else "filled"
+            raise ProvenanceError(
+                f"{path}: {name} is {state} in {n_wrong} of {n_rows} rows, but the spec says "
+                f"the time columns were {'' if times_measured else 'not '}measured"
+            )
+        # An empty cell is null in the engine's format; reading it as 0
+        # would put every row at the epoch.
+        out[name] = cells.astype(np.int64) if times_measured else None
+    for a in out.values():
+        if a is not None:
+            a.flags.writeable = False
+    return out
 
 
 def _cli_version(binary: pathlib.Path) -> str:
